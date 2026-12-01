@@ -21,7 +21,6 @@ router.get('/game', auth, async (req, res) => {
     gameData,
     gameDataJson
     });
-
   } catch (error) {
     if (error.response?.status === 404) {
       console.log('404 branch hit');

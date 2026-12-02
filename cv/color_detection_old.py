@@ -45,7 +45,7 @@ def color_detection(rgb):
 
 
 def predict_and_display(image_path):
-    """Predict objects and their color based on the center pixel of the bounding box, and display the annotated image."""
+    """Predict objects and their color, then return the annotated image."""
     # could make this so we feed in a list of images to improve performance
     model = YOLO(MODEL_PATH)
     result = model.predict(source=image_path)[0] # returns a list of results, we take the first one since we only have one image
@@ -72,10 +72,7 @@ def predict_and_display(image_path):
             thickness=3,
         )
         print(f"Center pixel RGB {rgb}: {color_name}")
-    # TODO: return annotated image
-    cv2.imshow("Rock Detection with Colors", annotated_image)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    return annotated_image
 
 
 # if __name__ == "__main__":

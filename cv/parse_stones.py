@@ -437,13 +437,25 @@ def parse_curling_frames(input_dir="raw_data", output_dir="parsed_data", sheet_n
         if j_data.get("shot_num") == 0: #remove first empty frame for UI team
             continue
 
+        # Rotate stone positions 90 deg counter-clockwise around the tee origin (0, 0)
+        rotated_stones = []
+        for stone in j_data.get("stones", []):
+            rotated_stone = stone.copy()
+            pos = stone.get("position")
+            if pos is not None and len(pos) >= 2:
+                old_x, old_y = pos[0], pos[1]
+                rotated_stone["position"] = [-old_y, old_x]
+            rotated_stones.append(rotated_stone)
+
+
+
         # Construct clean frame object (stripping source_filename, keeping time and camera)
         clean_frame = {
             "end_num": j_data.get("end_num"),
             "shot_num": j_data.get("shot_num"),
             "time": j_data.get("time"),
             "camera": j_data.get("camera"),
-            "stones": j_data.get("stones", [])
+            "stones": rotated_stones
         }
         game_data["frames"].append(clean_frame)
 

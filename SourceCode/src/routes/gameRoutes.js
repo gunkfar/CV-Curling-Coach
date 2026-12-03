@@ -5,6 +5,22 @@ const auth = require('../middleware/auth');
 const { getStoredGame, getGamesOnDate } = require('../services/curlingApi');
 const db = require('../db/db');
 
+const inFlight = new Map(); // gameId -> timestamp started, keeps track of how long this attempt has taken
+const RETRY_AFTER_MS = 20 * 1000;// give up on a job after 10 min 10 * 60 * 1000; 
+
+function shouldTrigger(gameId) {
+  const started = inFlight.get(gameId);
+  if (started && Date.now() - started < RETRY_AFTER_MS) { //dont trigger pipeline if time - started time less than retry 
+    return false;
+  }
+  inFlight.set(gameId, Date.now());
+  return true;
+}
+
+async function triggerPipeline(gameId) {
+  console.log(`would trigger CV pipeline for ${gameId}`); 
+}
+
 router.get('/game', auth, async (req, res) => {
   const gameId = req.query.gameId;
 
@@ -19,20 +35,44 @@ router.get('/game', auth, async (req, res) => {
     res.render('pages/game', {
     gameId,
     gameData,
-    gameDataJson
+    gameDataJson,
+    processing: false
     });
   } catch (error) {
-    if (error.response?.status === 404) {
-      console.log('404 branch hit');
+    if (error.response?.status === 404) { //404 means no document stored under that ID
+      console.log(`404 branch hit`); 
+      if (shouldTrigger(gameId)) {
+        triggerPipeline(gameId).catch(err => {
+          console.error('Pipeline trigger failed:', err.message);
+          inFlight.delete(gameId); // allow a retry
+        });
+      }
       return res.render('pages/game', {
         gameId,
         gameData: null,
-        gameDataJson: 'null'
+        gameDataJson: 'null',
+        processing: true //used for rendering 
       }); 
     }
 
     console.error('Storage API error:', error.message);
     res.status(502).send('Unable to retrieve game data.');
+  }
+});
+
+router.get('/game/ready', auth, async (req, res) => {
+  const gameId = String(req.query.gameId || '');
+  if (!/^[\w-]{1,64}$/.test(gameId)) return res.status(400).end(); //is this a real gameId
+
+  try {
+    await getStoredGame(gameId);   // ask storage API 
+    res.json({ ready: true });     // success
+  } catch (error) {
+    if (error.response?.status === 404) {
+      console.log(`[ready] ${new Date().toISOString()} ${gameId} -> ready: false`);
+      return res.json({ ready: false });  // empty JSON
+    }
+    res.status(502).end();
   }
 });
 

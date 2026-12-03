@@ -539,3 +539,12 @@
 .game-card:hover {
   background:  #eee;
 }
+
+#processing {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 15px;
+}

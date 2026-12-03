@@ -182,7 +182,8 @@ def post_parse_lookback_and_fix(parsed_frames, double_gap_threshold=100.0):
         
     return fixed_frames
 
-def parse_curling_frames(input_dir="raw_data", output_dir="parsed_data", sheet_num=1, yolo_tolerance=2.5, game_id="game_sheet1", save_individual_frames=False, send_to_api=False):
+def parse_curling_frames(input_dir="raw_data", output_dir="parsed_data", sheet_num=1, yolo_tolerance=2.5, game_id="game_sheet1", save_individual_frames=False, send_to_api=False, position_origin_px=None):
+    """Parse frames; optionally rotate positions relative to a pixel origin for the website's house-up view."""
 
     # Setup input and output directories for JSON
     json_in = Path(input_dir) / "json" #input folder must contain just the frames of the two cameras for that specific sheet for that game, any json combining must come post parsing
@@ -437,14 +438,20 @@ def parse_curling_frames(input_dir="raw_data", output_dir="parsed_data", sheet_n
         if j_data.get("shot_num") == 0: #remove first empty frame for UI team
             continue
 
-        # Rotate stone positions 90 deg counter-clockwise around the tee origin (0, 0)
+        # Parsing uses raw pixels; only the final output coordinates are converted here.
         rotated_stones = []
         for stone in j_data.get("stones", []):
             rotated_stone = stone.copy()
             pos = stone.get("position")
             if pos is not None and len(pos) >= 2:
                 old_x, old_y = pos[0], pos[1]
-                rotated_stone["position"] = [-old_y, old_x]
+                if position_origin_px is None:
+                    rotated_stone["position"] = [-old_y, old_x]
+                else:
+                    rotated_stone["position"] = [
+                        old_y - position_origin_px[1],
+                        position_origin_px[0] - old_x,
+                    ]
             rotated_stones.append(rotated_stone)
 
 
@@ -474,3 +481,5 @@ def parse_curling_frames(input_dir="raw_data", output_dir="parsed_data", sheet_n
 
     if send_to_api:
         send_game_json_to_api(resolved_game_id, game_data)
+
+    return parsed_frames

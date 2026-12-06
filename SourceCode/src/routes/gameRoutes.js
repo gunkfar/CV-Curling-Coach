@@ -8,6 +8,9 @@ const db = require('../db/db');
 const inFlight = new Map(); // gameId -> timestamp started, keeps track of how long this attempt has taken
 const RETRY_AFTER_MS = 20 * 1000;// give up on a job after 10 min 10 * 60 * 1000; 
 
+// testing for Flask
+const axios = require('axios');
+
 function shouldTrigger(gameId) {
   const started = inFlight.get(gameId);
   if (started && Date.now() - started < RETRY_AFTER_MS) { //dont trigger pipeline if time - started time less than retry 
@@ -17,8 +20,17 @@ function shouldTrigger(gameId) {
   return true;
 }
 
+// async function triggerPipeline(gameId) {
+//   console.log(`would trigger CV pipeline for ${gameId}`); 
+// }
+
+// added to test for Flask
 async function triggerPipeline(gameId) {
-  console.log(`would trigger CV pipeline for ${gameId}`); 
+  await axios.post(
+    `${process.env.CV_URL}/games/${encodeURIComponent(gameId)}/run`,
+    null,
+    { params: { upload: true, max_images: 5 } }  // TEMPORARY quick test; becomes { upload: true }
+  );
 }
 
 router.get('/game', auth, async (req, res) => {

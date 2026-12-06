@@ -15,6 +15,7 @@ services:
     env_file: .env
     environment:
       - NODE_ENV=development
+      - CV_URL=http://host.docker.internal:5000
     depends_on:
       - db
     ports:

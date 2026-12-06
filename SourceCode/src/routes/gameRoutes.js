@@ -29,7 +29,7 @@ async function triggerPipeline(gameId) {
   await axios.post(
     `${process.env.CV_URL}/games/${encodeURIComponent(gameId)}/run`,
     null,
-    { params: { upload: true, max_images: 5 } }  // TEMPORARY quick test; becomes { upload: true }
+    { params: { upload: true } }  // TEMPORARY quick test; becomes { upload: true }
   );
 }
 

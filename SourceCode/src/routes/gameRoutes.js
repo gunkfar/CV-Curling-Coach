@@ -20,10 +20,6 @@ function shouldTrigger(gameId) {
   return true;
 }
 
-// async function triggerPipeline(gameId) {
-//   console.log(`would trigger CV pipeline for ${gameId}`); 
-// }
-
 // added to test for Flask
 async function triggerPipeline(gameId) {
   await axios.post(

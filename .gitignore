@@ -6,3 +6,4 @@ downloaded_images/
 .DS_Store
 parsed_curling_data/
 raw_curling_data/
+validation_data/

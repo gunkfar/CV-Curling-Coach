@@ -485,6 +485,60 @@ VIEWER_HTML = """<!DOCTYPE html>
       align-items: center;
       gap: 12px;
     }
+    .expected-hud {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    .expected-hud label {
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 10px;
+      letter-spacing: 0.4px;
+    }
+    .expected-hud select {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid #475569;
+      border-radius: 5px;
+      padding: 3px 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .color-pill {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 11px;
+      border: 1px solid transparent;
+    }
+    .color-pill.green {
+      background: rgba(16, 185, 129, 0.18);
+      color: #34d399;
+      border-color: rgba(16, 185, 129, 0.45);
+    }
+    .color-pill.yellow {
+      background: rgba(250, 204, 21, 0.18);
+      color: #fde047;
+      border-color: rgba(250, 204, 21, 0.45);
+    }
+    .expected-shot-val {
+      min-width: 58px;
+      text-align: center;
+      font-weight: 700;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .btn-sm {
+      padding: 3px 8px;
+      font-size: 12px;
+    }
     button {
       background: #334155;
       color: var(--text);
@@ -628,6 +682,16 @@ VIEWER_HTML = """<!DOCTYPE html>
       <span id="gameBadge" class="badge">Loading...</span>
       <span id="sheetBadge" class="badge">Sheet -</span>
     </div>
+    <div class="expected-hud" title="Session-only expected shot tracker (wiped when server exits)">
+      <label for="expEndSelect">End</label>
+      <select id="expEndSelect"></select>
+      <button id="expStartColorBtn" class="btn-sm color-pill green" title="Set starting color for this end">Start: Green</button>
+      <button id="expShotDownBtn" class="btn-sm" title="Decrease expected shot (1-16)">-</button>
+      <span id="expShotReadout" class="expected-shot-val">Shot 1</span>
+      <span id="expColorBadge" class="color-pill green">Green</span>
+      <button id="expShotUpBtn" class="btn-sm" title="Increase expected shot (1-16)">+</button>
+    </div>
+
     <div class="controls-bar">
       <button id="toggleBoxedBtn" class="active-toggle" title="Shortcut: B">Mode: Boxed</button>
       <div style="width: 1px; height: 20px; background: var(--border);"></div>
@@ -746,6 +810,10 @@ VIEWER_HTML = """<!DOCTYPE html>
     let camFrames = {};      // { camId: [frame, ...] }
     let timelineSteps = [];  // Chronological paired indices: [{ time, idxA, idxB }, ...]
     let currentStepIdx = 0;
+    let expectedState = { shots: {}, end_start_colors: {} };
+    let expEnd = 1;
+    let expShot = 1;
+    let lastParsedKey = null;
 
     function formatTime(sec) {
       if (sec === null || sec === undefined) return "-";
@@ -816,6 +884,91 @@ VIEWER_HTML = """<!DOCTYPE html>
       return steps;
     }
 
+    function clampShot(n) {
+      const v = Number(n);
+      if (!Number.isFinite(v)) return 1;
+      return Math.max(1, Math.min(16, Math.round(v)));
+    }
+
+    function shotKey(endNum, shotNum) {
+      return `${endNum}:${shotNum}`;
+    }
+
+    function getParsedKey(activeParsed) {
+      if (!activeParsed) return null;
+      if (activeParsed.end_num == null || activeParsed.shot_num == null) return null;
+      return shotKey(Number(activeParsed.end_num), Number(activeParsed.shot_num));
+    }
+
+    function getEndStartColor(endNum) {
+      const c = expectedState.end_start_colors?.[String(endNum)];
+      return c === "yellow" ? "yellow" : "green";
+    }
+
+    function colorForShot(endNum, shotNum) {
+      const startColor = getEndStartColor(endNum);
+      const flip = (clampShot(shotNum) - 1) % 2 === 1;
+      if (startColor === "yellow") return flip ? "green" : "yellow";
+      return flip ? "yellow" : "green";
+    }
+
+    async function syncExpectedState(payload) {
+      try {
+        const resp = await fetch("/api/expected_shots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (resp.ok) {
+          expectedState = await resp.json();
+        }
+      } catch (err) {
+        console.warn("Failed to sync expected shots:", err);
+      }
+    }
+
+    function populateEndSelect() {
+      const sel = document.getElementById("expEndSelect");
+      const ends = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      for (const s of (data?.parsed_shots || [])) {
+        if (s.end_num != null) ends.add(Number(s.end_num));
+      }
+      for (const k of Object.keys(expectedState.shots || {})) {
+        const e = Number(k.split(":")[0]);
+        if (Number.isFinite(e) && e >= 0) ends.add(e);
+      }
+      const sorted = Array.from(ends).sort((a, b) => a - b);
+      sel.innerHTML = sorted.map(e => `<option value="${e}">End ${e}</option>`).join("");
+      sel.value = String(expEnd);
+    }
+
+    function renderExpectedHud(activeParsed) {
+      const pKey = getParsedKey(activeParsed);
+      if (pKey !== lastParsedKey) {
+        lastParsedKey = pKey;
+        if (pKey && expectedState.shots?.[pKey] != null) {
+          expShot = clampShot(expectedState.shots[pKey]);
+        }
+      }
+
+      populateEndSelect();
+
+      const startColor = getEndStartColor(expEnd);
+      const startBtn = document.getElementById("expStartColorBtn");
+      startBtn.textContent = `Start: ${startColor === "yellow" ? "Yellow" : "Green"}`;
+      startBtn.className = `btn-sm color-pill ${startColor}`;
+
+      const shotColor = colorForShot(expEnd, expShot);
+      document.getElementById("expShotReadout").textContent = `Shot ${expShot}`;
+
+      const badge = document.getElementById("expColorBadge");
+      badge.textContent = shotColor === "yellow" ? "Yellow" : "Green";
+      badge.className = `color-pill ${shotColor}`;
+
+      document.getElementById("expShotDownBtn").disabled = expShot <= 1;
+      document.getElementById("expShotUpBtn").disabled = expShot >= 16;
+    }
+
     function getActiveParsedAtTime(t) {
       const shots = data.parsed_shots || [];
       let activeIdx = -1;
@@ -864,6 +1017,7 @@ VIEWER_HTML = """<!DOCTYPE html>
       const parsedShots = data.parsed_shots || [];
       const activeParsedIdx = getActiveParsedAtTime(pairTime);
       const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
+      renderExpectedHud(activeParsed);
 
       // Update Top Controls
       document.getElementById("rawStepCounter").textContent =
@@ -962,8 +1116,14 @@ VIEWER_HTML = """<!DOCTYPE html>
     }
 
     async function init() {
-      const resp = await fetch("/validation_index.json");
+      const [resp, expResp] = await Promise.all([
+        fetch("/validation_index.json"),
+        fetch("/api/expected_shots"),
+      ]);
       data = await resp.json();
+      if (expResp.ok) {
+        expectedState = await expResp.json();
+      }
 
       document.getElementById("gameBadge").textContent = data.gameId || "Unknown Game";
       document.getElementById("sheetBadge").textContent = `Sheet ${data.sheet || "-"}`;
@@ -974,6 +1134,53 @@ VIEWER_HTML = """<!DOCTYPE html>
 
       document.getElementById("toggleBoxedBtn").addEventListener("click", () => {
         showBoxed = !showBoxed;
+        render();
+      });
+
+      document.getElementById("expEndSelect").addEventListener("change", (e) => {
+        expEnd = Number(e.target.value);
+        if (!Number.isFinite(expEnd)) expEnd = 1;
+        render();
+      });
+
+      document.getElementById("expStartColorBtn").addEventListener("click", async () => {
+        const cur = getEndStartColor(expEnd);
+        const next = cur === "green" ? "yellow" : "green";
+        await syncExpectedState({
+          end_start_colors: { [String(expEnd)]: next },
+        });
+        render();
+      });
+
+      document.getElementById("expShotDownBtn").addEventListener("click", async () => {
+        expShot = clampShot(expShot - 1);
+        const step = timelineSteps[currentStepIdx];
+        const fA = step && step.idxA >= 0 ? (camFrames[camIds[0]] || [])[step.idxA] : null;
+        const fB = step && step.idxB >= 0 ? (camFrames[camIds[1]] || [])[step.idxB] : null;
+        const pairTime = Math.max(fA ? fA.time : -Infinity, fB ? fB.time : -Infinity);
+        const parsedShots = data.parsed_shots || [];
+        const activeParsedIdx = getActiveParsedAtTime(pairTime);
+        const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
+        const pKey = getParsedKey(activeParsed);
+        if (pKey) {
+          await syncExpectedState({ shots: { [pKey]: expShot } });
+        }
+        render();
+      });
+
+      document.getElementById("expShotUpBtn").addEventListener("click", async () => {
+        expShot = clampShot(expShot + 1);
+        const step = timelineSteps[currentStepIdx];
+        const fA = step && step.idxA >= 0 ? (camFrames[camIds[0]] || [])[step.idxA] : null;
+        const fB = step && step.idxB >= 0 ? (camFrames[camIds[1]] || [])[step.idxB] : null;
+        const pairTime = Math.max(fA ? fA.time : -Infinity, fB ? fB.time : -Infinity);
+        const parsedShots = data.parsed_shots || [];
+        const activeParsedIdx = getActiveParsedAtTime(pairTime);
+        const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
+        const pKey = getParsedKey(activeParsed);
+        if (pKey) {
+          await syncExpectedState({ shots: { [pKey]: expShot } });
+        }
         render();
       });
 
@@ -1033,9 +1240,39 @@ VIEWER_HTML = """<!DOCTYPE html>
 
 
 class ValidationUIHandler(BaseHTTPRequestHandler):
-    def __init__(self, *args, game_dir: Path, **kwargs):
+    def __init__(self, *args, game_dir: Path, expected_state: dict, **kwargs):
         self.game_dir = game_dir.resolve()
+        self.expected_state = expected_state
         super().__init__(*args, **kwargs)
+
+
+    def do_POST(self):
+        parsed_url = urllib.parse.urlparse(self.path)
+        rel_path = parsed_url.path.lstrip("/")
+        if rel_path != "api/expected_shots":
+            self.send_error(404, "Not found")
+            return
+
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self.send_error(400, "Invalid JSON")
+            return
+
+        for k, v in (payload.get("shots") or {}).items():
+            self.expected_state["shots"][str(k)] = max(1, min(16, int(v)))
+        for end_key, color in (payload.get("end_start_colors") or {}).items():
+            if color in ("green", "yellow"):
+                self.expected_state["end_start_colors"][str(end_key)] = color
+
+        body = json.dumps(self.expected_state).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         # Suppress noisy per-image HTTP request logs
@@ -1049,6 +1286,15 @@ class ValidationUIHandler(BaseHTTPRequestHandler):
             body = VIEWER_HTML.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if rel_path == "api/expected_shots":
+            body = json.dumps(self.expected_state).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -1081,7 +1327,10 @@ def launch_validation_ui(game_id, port=8080, open_browser=True):
             f"Run with --run first: python cv/testing/validation.py {game_id} --run"
         )
 
-    handler = functools.partial(ValidationUIHandler, game_dir=game_dir)
+    expected_state = {"shots": {}, "end_start_colors": {}}
+    handler = functools.partial(
+        ValidationUIHandler, game_dir=game_dir, expected_state=expected_state
+    )
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     url = f"http://localhost:{port}"
 

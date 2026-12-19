@@ -35,6 +35,11 @@ CV_DIR = TESTING_DIR.parent
 REPO_ROOT = CV_DIR.parent
 OUTPUT_ROOT = TESTING_DIR / "validation_data"
 
+STONE_MIN_AREA_PX = 650.0
+STONE_MAX_AREA_PX = 1250.0
+STONE_MIN_ASPECT_RATIO = 0.80
+STONE_MAX_ASPECT_RATIO = 1.30
+
 if str(CV_DIR) not in sys.path:
     sys.path.insert(0, str(CV_DIR))
 if str(CV_DIR / "pipeline") not in sys.path:
@@ -99,6 +104,24 @@ def log_step(message):
     """Print a timestamped progress message."""
     print(f"[{now_stamp()}] {message}")
 
+def is_valid_stone_box(
+    box,
+    min_area=STONE_MIN_AREA_PX,
+    max_area=STONE_MAX_AREA_PX,
+    min_ar=STONE_MIN_ASPECT_RATIO,
+    max_ar=STONE_MAX_ASPECT_RATIO,
+):
+    """Return True if a [x1, y1, x2, y2] box matches expected warped stone geometry."""
+    if not box or len(box) != 4:
+        return False
+    x1, y1, x2, y2 = box
+    w = max(0.0, float(x2) - float(x1))
+    h = max(0.0, float(y2) - float(y1))
+    if h <= 0.0 or w <= 0.0:
+        return False
+    area = w * h
+    aspect_ratio = w / h
+    return (min_area <= area <= max_area) and (min_ar <= aspect_ratio <= max_ar)
 
 def draw_stone_boxes(topdown_image, detections):
     """Return a copy of a top-down image with detected stone boxes drawn."""
@@ -195,7 +218,8 @@ def process_game_frames(s3_client, manifest, game_dir, max_images=None):
         t1 = time.perf_counter()
         topdown = cc.render_topdown(raw_image, camera_id=camera_id, view=VIEW)
         t2 = time.perf_counter()
-        detections = color.detect_stones(topdown) or []
+        raw_detections = color.detect_stones(topdown) or []
+        detections = [d for d in raw_detections if is_valid_stone_box(d.get("box"))]
         t3 = time.perf_counter()
         boxed = draw_stone_boxes(topdown, detections)
 
@@ -517,6 +541,7 @@ VIEWER_HTML = """<!DOCTYPE html>
       font-weight: 700;
       font-size: 11px;
       border: 1px solid transparent;
+      cursor: pointer;
     }
     .color-pill.green {
       background: rgba(16, 185, 129, 0.18);
@@ -682,14 +707,13 @@ VIEWER_HTML = """<!DOCTYPE html>
       <span id="gameBadge" class="badge">Loading...</span>
       <span id="sheetBadge" class="badge">Sheet -</span>
     </div>
-    <div class="expected-hud" title="Session-only expected shot tracker (wiped when server exits)">
+    <div class="expected-hud" title="Session-only expected shot tracker keyed by raw camera pair (wiped when server exits)">
       <label for="expEndSelect">End</label>
       <select id="expEndSelect"></select>
-      <button id="expStartColorBtn" class="btn-sm color-pill green" title="Set starting color for this end">Start: Green</button>
-      <button id="expShotDownBtn" class="btn-sm" title="Decrease expected shot (1-16)">-</button>
+      <button id="expShotDownBtn" class="btn-sm" title="Decrease expected shot (1-16) and flip color">-</button>
       <span id="expShotReadout" class="expected-shot-val">Shot 1</span>
-      <span id="expColorBadge" class="color-pill green">Green</span>
-      <button id="expShotUpBtn" class="btn-sm" title="Increase expected shot (1-16)">+</button>
+      <button id="expColorBadge" type="button" class="color-pill green" title="Click to flip color for this shot">Green</button>
+      <button id="expShotUpBtn" class="btn-sm" title="Increase expected shot (1-16) and flip color">+</button>
     </div>
 
     <div class="controls-bar">
@@ -810,10 +834,11 @@ VIEWER_HTML = """<!DOCTYPE html>
     let camFrames = {};      // { camId: [frame, ...] }
     let timelineSteps = [];  // Chronological paired indices: [{ time, idxA, idxB }, ...]
     let currentStepIdx = 0;
-    let expectedState = { shots: {}, end_start_colors: {} };
+    let expectedState = { pairs: {} };
     let expEnd = 1;
     let expShot = 1;
-    let lastParsedKey = null;
+    let expColor = "green";
+    let lastPairKey = null;
 
     function formatTime(sec) {
       if (sec === null || sec === undefined) return "-";
@@ -890,34 +915,24 @@ VIEWER_HTML = """<!DOCTYPE html>
       return Math.max(1, Math.min(16, Math.round(v)));
     }
 
-    function shotKey(endNum, shotNum) {
-      return `${endNum}:${shotNum}`;
+    function flipColor(c) {
+      return c === "yellow" ? "green" : "yellow";
     }
 
-    function getParsedKey(activeParsed) {
-      if (!activeParsed) return null;
-      if (activeParsed.end_num == null || activeParsed.shot_num == null) return null;
-      return shotKey(Number(activeParsed.end_num), Number(activeParsed.shot_num));
+    function getPairKey(frameA, frameB) {
+      const a = frameA?.stem || "";
+      const b = frameB?.stem || "";
+      if (!a && !b) return null;
+      return `${a}::${b}`;
     }
 
-    function getEndStartColor(endNum) {
-      const c = expectedState.end_start_colors?.[String(endNum)];
-      return c === "yellow" ? "yellow" : "green";
-    }
-
-    function colorForShot(endNum, shotNum) {
-      const startColor = getEndStartColor(endNum);
-      const flip = (clampShot(shotNum) - 1) % 2 === 1;
-      if (startColor === "yellow") return flip ? "green" : "yellow";
-      return flip ? "yellow" : "green";
-    }
-
-    async function syncExpectedState(payload) {
+    async function syncPairExpected(pairKey, entry) {
+      if (!pairKey) return;
       try {
         const resp = await fetch("/api/expected_shots", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ pairs: { [pairKey]: entry } }),
         });
         if (resp.ok) {
           expectedState = await resp.json();
@@ -933,37 +948,32 @@ VIEWER_HTML = """<!DOCTYPE html>
       for (const s of (data?.parsed_shots || [])) {
         if (s.end_num != null) ends.add(Number(s.end_num));
       }
-      for (const k of Object.keys(expectedState.shots || {})) {
-        const e = Number(k.split(":")[0]);
-        if (Number.isFinite(e) && e >= 0) ends.add(e);
+      for (const entry of Object.values(expectedState.pairs || {})) {
+        if (entry && entry.end != null) ends.add(Number(entry.end));
       }
       const sorted = Array.from(ends).sort((a, b) => a - b);
       sel.innerHTML = sorted.map(e => `<option value="${e}">End ${e}</option>`).join("");
       sel.value = String(expEnd);
     }
 
-    function renderExpectedHud(activeParsed) {
-      const pKey = getParsedKey(activeParsed);
-      if (pKey !== lastParsedKey) {
-        lastParsedKey = pKey;
-        if (pKey && expectedState.shots?.[pKey] != null) {
-          expShot = clampShot(expectedState.shots[pKey]);
+    function renderExpectedHud(frameA, frameB) {
+      const pKey = getPairKey(frameA, frameB);
+      if (pKey !== lastPairKey) {
+        lastPairKey = pKey;
+        const saved = pKey ? expectedState.pairs?.[pKey] : null;
+        if (saved) {
+          if (saved.end != null) expEnd = Number(saved.end);
+          if (saved.shot != null) expShot = clampShot(saved.shot);
+          if (saved.color === "green" || saved.color === "yellow") expColor = saved.color;
         }
       }
 
       populateEndSelect();
-
-      const startColor = getEndStartColor(expEnd);
-      const startBtn = document.getElementById("expStartColorBtn");
-      startBtn.textContent = `Start: ${startColor === "yellow" ? "Yellow" : "Green"}`;
-      startBtn.className = `btn-sm color-pill ${startColor}`;
-
-      const shotColor = colorForShot(expEnd, expShot);
       document.getElementById("expShotReadout").textContent = `Shot ${expShot}`;
 
       const badge = document.getElementById("expColorBadge");
-      badge.textContent = shotColor === "yellow" ? "Yellow" : "Green";
-      badge.className = `color-pill ${shotColor}`;
+      badge.textContent = expColor === "yellow" ? "Yellow" : "Green";
+      badge.className = `color-pill ${expColor}`;
 
       document.getElementById("expShotDownBtn").disabled = expShot <= 1;
       document.getElementById("expShotUpBtn").disabled = expShot >= 16;
@@ -1017,7 +1027,7 @@ VIEWER_HTML = """<!DOCTYPE html>
       const parsedShots = data.parsed_shots || [];
       const activeParsedIdx = getActiveParsedAtTime(pairTime);
       const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
-      renderExpectedHud(activeParsed);
+      renderExpectedHud(frameA, frameB);
 
       // Update Top Controls
       document.getElementById("rawStepCounter").textContent =
@@ -1137,49 +1147,50 @@ VIEWER_HTML = """<!DOCTYPE html>
         render();
       });
 
-      document.getElementById("expEndSelect").addEventListener("change", (e) => {
+      function getCurrentPair() {
+        const step = timelineSteps[currentStepIdx];
+        const fA = step && step.idxA >= 0 ? (camFrames[camIds[0]] || [])[step.idxA] : null;
+        const fB = step && step.idxB >= 0 ? (camFrames[camIds[1]] || [])[step.idxB] : null;
+        return { fA, fB, pKey: getPairKey(fA, fB) };
+      }
+
+      document.getElementById("expEndSelect").addEventListener("change", async (e) => {
         expEnd = Number(e.target.value);
         if (!Number.isFinite(expEnd)) expEnd = 1;
+        const { pKey } = getCurrentPair();
+        if (pKey) {
+          await syncPairExpected(pKey, { end: expEnd, shot: expShot, color: expColor });
+        }
         render();
       });
 
-      document.getElementById("expStartColorBtn").addEventListener("click", async () => {
-        const cur = getEndStartColor(expEnd);
-        const next = cur === "green" ? "yellow" : "green";
-        await syncExpectedState({
-          end_start_colors: { [String(expEnd)]: next },
-        });
+      document.getElementById("expColorBadge").addEventListener("click", async () => {
+        expColor = flipColor(expColor);
+        const { pKey } = getCurrentPair();
+        if (pKey) {
+          await syncPairExpected(pKey, { end: expEnd, shot: expShot, color: expColor });
+        }
         render();
       });
 
       document.getElementById("expShotDownBtn").addEventListener("click", async () => {
+        if (expShot <= 1) return;
         expShot = clampShot(expShot - 1);
-        const step = timelineSteps[currentStepIdx];
-        const fA = step && step.idxA >= 0 ? (camFrames[camIds[0]] || [])[step.idxA] : null;
-        const fB = step && step.idxB >= 0 ? (camFrames[camIds[1]] || [])[step.idxB] : null;
-        const pairTime = Math.max(fA ? fA.time : -Infinity, fB ? fB.time : -Infinity);
-        const parsedShots = data.parsed_shots || [];
-        const activeParsedIdx = getActiveParsedAtTime(pairTime);
-        const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
-        const pKey = getParsedKey(activeParsed);
+        expColor = flipColor(expColor);
+        const { pKey } = getCurrentPair();
         if (pKey) {
-          await syncExpectedState({ shots: { [pKey]: expShot } });
+          await syncPairExpected(pKey, { end: expEnd, shot: expShot, color: expColor });
         }
         render();
       });
 
       document.getElementById("expShotUpBtn").addEventListener("click", async () => {
+        if (expShot >= 16) return;
         expShot = clampShot(expShot + 1);
-        const step = timelineSteps[currentStepIdx];
-        const fA = step && step.idxA >= 0 ? (camFrames[camIds[0]] || [])[step.idxA] : null;
-        const fB = step && step.idxB >= 0 ? (camFrames[camIds[1]] || [])[step.idxB] : null;
-        const pairTime = Math.max(fA ? fA.time : -Infinity, fB ? fB.time : -Infinity);
-        const parsedShots = data.parsed_shots || [];
-        const activeParsedIdx = getActiveParsedAtTime(pairTime);
-        const activeParsed = activeParsedIdx >= 0 ? parsedShots[activeParsedIdx] : null;
-        const pKey = getParsedKey(activeParsed);
+        expColor = flipColor(expColor);
+        const { pKey } = getCurrentPair();
         if (pKey) {
-          await syncExpectedState({ shots: { [pKey]: expShot } });
+          await syncPairExpected(pKey, { end: expEnd, shot: expShot, color: expColor });
         }
         render();
       });
@@ -1261,11 +1272,20 @@ class ValidationUIHandler(BaseHTTPRequestHandler):
             self.send_error(400, "Invalid JSON")
             return
 
-        for k, v in (payload.get("shots") or {}).items():
-            self.expected_state["shots"][str(k)] = max(1, min(16, int(v)))
-        for end_key, color in (payload.get("end_start_colors") or {}).items():
-            if color in ("green", "yellow"):
-                self.expected_state["end_start_colors"][str(end_key)] = color
+        for pair_key, entry in (payload.get("pairs") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            existing = self.expected_state["pairs"].get(str(pair_key), {})
+            end_val = entry.get("end", existing.get("end", 1))
+            shot_val = max(1, min(16, int(entry.get("shot", existing.get("shot", 1)))))
+            color_val = entry.get("color", existing.get("color", "green"))
+            if color_val not in ("green", "yellow"):
+                color_val = "green"
+            self.expected_state["pairs"][str(pair_key)] = {
+                "end": int(end_val),
+                "shot": shot_val,
+                "color": color_val,
+            }
 
         body = json.dumps(self.expected_state).encode("utf-8")
         self.send_response(200)
@@ -1327,7 +1347,7 @@ def launch_validation_ui(game_id, port=8080, open_browser=True):
             f"Run with --run first: python cv/testing/validation.py {game_id} --run"
         )
 
-    expected_state = {"shots": {}, "end_start_colors": {}}
+    expected_state = {"pairs": {}}
     handler = functools.partial(
         ValidationUIHandler, game_dir=game_dir, expected_state=expected_state
     )
